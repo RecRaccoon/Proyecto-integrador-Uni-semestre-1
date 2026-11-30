@@ -1,17 +1,24 @@
-"""
-game_logic.py - Lógica del juego + interfaz de consola (modo local).
-Blackjack 21 por red - Proyecto Integrador Redes de Datos
-Integrantes: Eduardo Tituaña, Gabriel Díaz, Stalyn Ojeda
-Licencia: MIT
-"""
+
+#game_logic.py - Lógica del juego + interfaz de consola (modo local).
+#Blackjack 21 por red - Proyecto Integrador Redes de Datos
+#Integrantes: Eduardo Tituaña, Gabriel Díaz, Stalyn Ojeda
+#Licencia: MIT
+
+#Uso (modo local, dos jugadores en el mismo equipo):
+ #   python game_logic.py
+#Para jugar por red se usan server.py (Jugador 1) y client.py (Jugador 2).
+
 import random
+
+from network import JUGADA_HIT, JUGADA_STAND  # mismos strings que viajan por el protocolo
 
 PUERTO = 5000
 TIMEOUT_CONEXION = 60  # segundos esperando al Jugador 2
 TIMEOUT_JUGADA = 30    # segundos que tiene el Jugador 2 para responder
 MAX_INVALIDAS = 3      # entradas inválidas seguidas -> se asume STAND
 PALOS = "♠♥♦♣"
-VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+PUNTOS = {"A": 11, "J": 10, "Q": 10, "K": 10, **{str(n): n for n in range(2, 11)}}
+VALORES = list(PUNTOS)  # el orden no importa: el mazo se baraja
 NOMBRES = {"J1": "Jugador 1", "J2": "Jugador 2", "CASA": "la Casa"}
 
 
@@ -24,16 +31,8 @@ def nuevo_mazo():
 
 def puntaje(mano):
     """2-10 su número, J/Q/K = 10, As = 11 y baja a 1 mientras te pases de 21."""
-    total, ases = 0, 0
-    for carta in mano:
-        v = carta[:-1]
-        if v == "A":
-            total += 11
-            ases += 1
-        elif v in ("J", "Q", "K"):
-            total += 10
-        else:
-            total += int(v)
+    total = sum(PUNTOS[carta[:-1]] for carta in mano)
+    ases = sum(1 for carta in mano if carta[:-1] == "A")
     while total > 21 and ases:
         total -= 10
         ases -= 1
@@ -42,12 +41,12 @@ def puntaje(mano):
 
 def resolver(p1, p2, pc):
     """Gana el mayor puntaje <= 21 entre J1, J2 y la Casa. Si coinciden: EMPATE.
-    Si la Casa se pasa, solo se comparan los jugadores."""
-    candidatos = {"J1": p1, "J2": p2}
-    if pc <= 21:
-        candidatos["CASA"] = pc
-    mejor = max(candidatos.values())
-    ganadores = [k for k, v in candidatos.items() if v == mejor]
+    Quien se pasa de 21 queda fuera (también la Casa)."""
+    validos = {k: v for k, v in {"J1": p1, "J2": p2, "CASA": pc}.items() if v <= 21}
+    if not validos:
+        return "EMPATE"
+    mejor = max(validos.values())
+    ganadores = [k for k, v in validos.items() if v == mejor]
     return ganadores[0] if len(ganadores) == 1 else "EMPATE"
 
 
@@ -78,13 +77,13 @@ def leer_jugada(max_intentos=None):
     while max_intentos is None or intentos < max_intentos:
         r = input("[H] Pedir carta / [S] Plantarse: ").strip().upper()
         if r in ("H", "HIT"):
-            return "HIT"
+            return JUGADA_HIT
         if r in ("S", "STAND"):
-            return "STAND"
+            return JUGADA_STAND
         intentos += 1
         print("Entrada inválida.")
     print(f"{max_intentos} entradas inválidas seguidas: se asume STAND.")
-    return "STAND"
+    return JUGADA_STAND
 
 
 def pedir_si_no(msg):
@@ -112,6 +111,9 @@ class Local:
         self.mostrar(mano, casa_visible, True)
         return leer_jugada(MAX_INVALIDAS)
 
+    def fin_ronda(self, res):
+        """La consola ya muestra el resultado en jugar_ronda(): aquí no hay nada más que hacer."""
+
     def quiere_otra(self):
         return pedir_si_no(f"{self.nombre}: ¿Otra ronda? [s/n]: ")
 
@@ -121,17 +123,17 @@ def turno(j, mano, casa, mazo):
     """Juega el turno de un jugador. Devuelve 'ok', 'bust' o 'abandono'."""
     try:
         while puntaje(mano) < 21:  # con 21 se planta solo
-            if j.pedir_jugada(mano, casa[0]) == "STAND":
+            if j.pedir_jugada(mano, casa[0]) == JUGADA_STAND:
                 return "ok"
             mano.append(mazo.pop())
         j.mostrar(mano, casa[0], False)  # llegó a 21 o se pasó: muestra la mano final
-    except (TimeoutError, ConnectionError):
+    except OSError:  # incluye TimeoutError y ConnectionError (jugador remoto)
         return "abandono"
     return "bust" if puntaje(mano) > 21 else "ok"
 
 
 def jugar_ronda(j1, j2):
-    """Juega una ronda. Devuelve False si la partida debe terminar (J2 abandonó)."""
+    """Juega una ronda. Devuelve False si la partida debe terminar (un jugador abandonó)."""
     mazo = nuevo_mazo()
     m1 = [mazo.pop(), mazo.pop()]
     m2 = [mazo.pop(), mazo.pop()]
@@ -141,7 +143,10 @@ def jugar_ronda(j1, j2):
     if j2.remoto:
         j2.mostrar(m2, casa[0], False)  # el J2 ve sus cartas mientras juega el J1
 
-    if turno(j1, m1, casa, mazo) == "bust":
+    r1 = turno(j1, m1, casa, mazo)
+    if r1 == "abandono":
+        return False  # J1 se fue (p. ej. cerró la ventana): no hay nada que resolver
+    if r1 == "bust":
         ganador, motivo = "J2", "El Jugador 1 se pasó de 21."
     else:
         print("\nTurno del Jugador 2...")
@@ -168,8 +173,14 @@ def jugar(j1, j2):
     while True:
         if not jugar_ronda(j1, j2):
             return
-        r1 = j1.quiere_otra()
-        r2 = j2.quiere_otra()
-        if not (r1 and r2):
+        # `and` corta: si J1 no quiere seguir, no se espera la respuesta de J2
+        if not (j1.quiere_otra() and j2.quiere_otra()):
             print("Fin de la partida. ¡Gracias por jugar!")
             return
+
+
+if __name__ == "__main__":
+    try:
+        jugar(Local("Jugador 1"), Local("Jugador 2"))
+    except (KeyboardInterrupt, EOFError):
+        print("\nPartida cancelada.")
